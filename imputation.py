@@ -99,13 +99,12 @@ class Imputations:
             # Basis: pTarget für die gewünschte Welle
             target_cols = ["ID_t", "wave", "t520000", "t510010", "t510011_g1", "t520001", "t700001", "t514001", "t514002", "t514003", "t514009", "t525206", "t527040", "t527101", "t527017", "t514600", "t514602", "t700020", "t700101_g1", "t733004", "t741001"]
             df = df_target.loc[df_target["wave"] == wave, target_cols].drop_duplicates(subset=["ID_t"]).copy()
-            st.write(
-                f"Start pTarget (Welle {wave}): n = {len(df)}")
+            #st.write(f"Start pTarget (Welle {wave}): n = {len(df)}")
 
             # CohortProfile an df mergen
             profile_w = df_profile.loc[df_profile["wave"] == wave, ["ID_t", "tx8601y"]].drop_duplicates(subset=["ID_t"])
             df = df.merge(profile_w, on="ID_t", how="left")
-            st.write(f"Nach CohortProfile: n = {len(df)} | tx8601y vorhanden: {df['tx8601y'].notna().sum()}")
+            #st.write(f"Nach CohortProfile: n = {len(df)} | tx8601y vorhanden: {df['tx8601y'].notna().sum()}")
 
             # Spell-Daten (spEmp) an Biography und dann an df mergen
             bio_wave = df_biography.loc[df_biography["wave"] == wave, ["ID_t", "splink"]].copy()
@@ -114,12 +113,12 @@ class Imputations:
             bio_merged = bio_wave.merge(spemp_cols, on=["ID_t", "splink"], how="left").drop_duplicates(subset=["ID_t"])
 
             df = df.merge(bio_merged[["ID_t", "ts23901", "ts23223_g1"]], on="ID_t", how="left")
-            st.write(f"Nach Biography + spEmp: n = {len(df)} | ts23901 vorhanden: {df['ts23901'].notna().sum()}")
+            #st.write(f"Nach Biography + spEmp: n = {len(df)} | ts23901 vorhanden: {df['ts23901'].notna().sum()}")
 
             # Basics an df mergen & Alter berechnen
             basics_cols = df_basics[["ID_t", "t70000y", "tx28101", "tx29003"]].drop_duplicates(subset=["ID_t"])
             df = df.merge(basics_cols, on="ID_t", how="left")
-            st.write(f"Nach Basics: n = {len(df)}")
+            #st.write(f"Nach Basics: n = {len(df)}")
 
             survey_year = df["tx8601y"].where(df["tx8601y"] > 0, np.nan).fillna(df["wave"].map(WAVE_YEARS))
             birth_year = df["t70000y"].where(df["t70000y"] > 0, np.nan)
@@ -130,7 +129,7 @@ class Imputations:
 
             #df.rename(columns={target_var: target_name}, inplace=True)
 
-            st.write(df)
+            #st.write(df)
             return df
 
         #target_var = "t510010"
@@ -289,19 +288,14 @@ class Imputations:
 
 
         def merge_wave4_weight_features(df_target_wave: pd.DataFrame) -> pd.DataFrame:
-            """Merged Gewicht und Körpergröße aus Welle 4 an den Zielwellen-DataFrame."""
+            """Merged Gewicht aus Welle 4 an den Zielwellen-DataFrame."""
             old_df = create_dataframe(wave=4)
-            height_col_old = (
-                old_df[["ID_t", "t520001"]]
-                .drop_duplicates(subset=["ID_t"])
-                .rename(columns={"t520001": "t520001_w4"})
-            )
             weight_col_old = (
                 old_df[["ID_t", "t520000"]]
                 .drop_duplicates(subset=["ID_t"])
                 .rename(columns={"t520000": "t520000_w4"})
             )
-            return df_target_wave.merge(height_col_old, on="ID_t", how="left").merge(
+            return df_target_wave.merge(
                 weight_col_old, on="ID_t", how="left"
             )
 
@@ -312,7 +306,7 @@ class Imputations:
             train_target, val_target = split_target_data(valid_target)
             median_target, mean_target = get_train_baseline(train_target)
 
-            st.write(f"--- {label} ---")
+            st.write(f"**--- {label} ---**")
             st.write("Gültige Werte:", len(valid_target), "| Zu imputieren (-97/-98):", len(missing_target))
             st.write("Median (Train):", round(median_target, 2), "| Mean (Train):", round(mean_target, 2))
             st.write(
@@ -323,6 +317,15 @@ class Imputations:
                 "Baseline Mean - MAE:", round(calc_mae(val_target, mean_target), 2),
                 "| RMSE:", round(calc_rmse(val_target, mean_target), 2),
             )
+
+        def build_prediction_comparison(y_test: pd.Series, y_pred: np.ndarray, n_rows: int = 10) -> pd.DataFrame:
+            """Erstellt eine Vergleichstabelle aus echten Testwerten, RF-Vorhersage und Fehler."""
+            comp = pd.DataFrame({
+                "ist": np.asarray(y_test, dtype=float),
+                "rf_vorhersage": np.asarray(y_pred, dtype=float),
+            }, index=y_test.index)
+            comp["abs_fehler"] = (comp["ist"] - comp["rf_vorhersage"]).abs()
+            return comp.head(n_rows).round(2)
 
         def run_imputation(
                 df: pd.DataFrame,
@@ -350,32 +353,31 @@ class Imputations:
             y_pred = predict_rf(model, x_test_imp)
             missing_pred = predict_rf(model, x_missing_imp)
 
-
-            # y_pred_list = y_pred.tolist()
-            # y_pred_list.sort(reverse=True)
-            # st.write(y_pred_list[:5])
-            #
-            # y_test_list = y_test.tolist()
-            # y_test_list.sort(reverse=True)
-            # st.write(y_test_list[:5])
-            #
-            # pairs = sorted(zip(y_test.tolist(), y_pred.tolist()), key=lambda x: x[0], reverse=True)
-            # st.write(pairs[:5])
-
-
+            comparison = build_prediction_comparison(y_test, y_pred, 10)
             mae = calc_mae(y_test, y_pred)
             rmse = calc_rmse(y_test, y_pred)
             df_imputed = write_imputed_target(df, target_col, missing_mask, missing_pred)
-            return df_imputed, mae, rmse
+            return df_imputed, mae, rmse, comparison
 
-        def run_weight_imputation(df_basic: pd.DataFrame) -> tuple[pd.DataFrame, float, float]:
+        def run_weight_imputation(
+                df_basic: pd.DataFrame,
+                extra_num_cols: list[str] | None = None,
+                extra_cat_cols: list[str] | None = None
+
+        ) -> tuple[pd.DataFrame, float, float]:
             """Bereitet Welle-4-Merkmale auf und imputiert das Gewicht (t520000)."""
 
             df_weight = merge_wave4_weight_features(df_basic)
-            num_cols = ["t520001", "Alter", "t527101", "t510010", "t514001", "t514003", "maa9_sc1", "rea5_sc1", "t520001_w4", "t520000_w4"]
+            num_cols = ["t520001", "Alter", "t527101", "t510010", "t514001", "t514003", "maa9_sc1", "rea5_sc1", "t525206"]
+            if extra_num_cols:
+                num_cols = num_cols + extra_num_cols
             cat_cols = ["tx28101", "t700001", "t733004"]
+            if extra_cat_cols:
+                cat_cols = cat_cols + extra_cat_cols
 
-            log_baseline_metrics(df_weight, "t520000", "Gewicht (t520000)")
+            if not (extra_cat_cols or extra_num_cols):
+                log_baseline_metrics(df_weight, "t520000", "Gewicht (t520000)")
+
             return run_imputation(df_weight, "t520000", num_cols, cat_cols)
 
         def run_income_imputation(
@@ -385,10 +387,10 @@ class Imputations:
         ) -> tuple[pd.DataFrame, float, float]:
             """Imputiert das Einkommen (t510010) auf Basis des Wellen-DataFrames."""
 
-            num_cols = ["t514001", "Alter", "t514002", "t514009", "t525206", "maa9_sc1", "rea5_sc1"]
+            num_cols = ["t514001", "Alter", "t514002", "t514009", "ts23223_g1", "maa9_sc1", "rea5_sc1"]
             if extra_num_cols:
                 num_cols = num_cols + extra_num_cols
-            cat_cols = ["tx28101", "t700001", "ts23223_g1", "ts23901", "tx29003"]
+            cat_cols = ["tx28101", "t700001", "ts23901", "tx29003"]
             if extra_cat_cols:
                 cat_cols = cat_cols + extra_cat_cols
 
@@ -398,20 +400,43 @@ class Imputations:
 
         wave = 7
         df_basic = create_dataframe(wave)
+        st.write("Rohe Tabelle mit Missings (-97/-98) beim monatlichen Netto-Haushaltseinkommen (t510010) und Körpergewicht (t520000)")
+        st.write(df_basic)
+        st.write("Der Datensatz wird in Trainings- und Testdaten unterteilt. Zuerst werden Median und Mittelwert "
+                "auf den Trainingsdaten bestimmt sowie der mittlere absolute Fehler (MAE) und die Wurzel des "
+                "mittleren quadratischen Fehlers (RMSE) als Baseline berechnet. Anschließend wird ein Random "
+                "Forest (RF) trainiert, um MAE und RMSE gegenüber Median und Mittelwert zu senken. Dabei "
+                "kommen auch zusätzliche Hilfsvariablen zum Einsatz, die die Imputation verbessern sollen: "
+                "beim Gewicht das Gewicht aus Welle 4 und beim Einkommen das kategorisierte Haushalts-Nettoeinkommen.")
+
         competencies_values = ["rea5_sc1", "maa9_sc1"]
         df_basic = get_clean_comptetence_values(df_basic, competencies_values)
 
-        df_weight_imputed, weight_mae, weight_rmse = run_weight_imputation(df_basic)
-        st.write("Körpergewicht RF - MAE:", round(weight_mae, 2), "| RMSE:", round(weight_rmse, 2))
+        df_weight_imputed, weight_mae, weight_rmse, weight_comparison = run_weight_imputation(df_basic)
+        st.write("Körpergewicht RF - MAE:", round(weight_mae, 2), "| RMSE:", round(weight_rmse, 2), "(Basicvariablen ohne relevante Variable)")
+        st.write(weight_comparison)
+
+        extra_num_cols_weight = ["t520000_w4"]
+        df_weight_imputed, weight_mae, weight_rmse, weight_comparison = run_weight_imputation(df_basic, extra_num_cols_weight)
+        st.write("Körpergewicht RF - MAE:", round(weight_mae, 2), "| RMSE:", round(weight_rmse, 2), "(Basicvariablen + relevante Variable)")
+        st.write(weight_comparison)
+
+        st.write("")
+        st.write("Fertige Tabelle mit imputierten Gewichten eines Random Forrests:")
         st.write(df_weight_imputed)
 
-        _, income_mae, income_rmse = run_income_imputation(df_basic)
+
+        _, income_mae, income_rmse, income_comparison = run_income_imputation(df_basic)
         st.write("Einkommen RF - MAE:", round(income_mae, 2), "| RMSE:", round(income_rmse, 2), "(Basicvariablen ohne relevante Variable)")
+        st.write(income_comparison)
 
-        extra_num_cols = ["t510011_g1"]
-        df_income_imputed, income_mae, income_rmse = run_income_imputation(df_basic, extra_num_cols)
+        extra_num_cols_income = ["t510011_g1"]
+        df_income_imputed, income_mae, income_rmse, income_comparison = run_income_imputation(df_basic, extra_num_cols_income)
         st.write("Einkommen RF - MAE:", round(income_mae, 2), "| RMSE:", round(income_rmse, 2), "(Basicvariablen + relevante Variable)")
+        st.write(income_comparison)
 
+        st.write("")
+        st.write("Fertige Tabelle mit imputierten Einkommen eines Random Forrests:")
         st.write(df_income_imputed)
 
 

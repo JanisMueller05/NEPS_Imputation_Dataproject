@@ -1,31 +1,158 @@
-from logging import root
-from math import exp
 from pathlib import Path
 
-import pandas as pd
-import numpy as np
-import pyreadstat
-import streamlit as st
-from matplotlib import axis
-from scipy import stats
-import seaborn as sns
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pyreadstat
+import seaborn as sns
+import statsmodels.formula.api as smf
+import streamlit as st
+from scipy import stats
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import ConfusionMatrixDisplay, roc_auc_score
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-import statsmodels.formula.api as smf
 
+WAVE_YEARS: dict[int, int] = {
+    1: 2007, 2: 2009, 3: 2010, 4: 2011, 5: 2012, 6: 2013,
+    7: 2014, 8: 2015, 9: 2016, 10: 2017, 11: 2018, 12: 2019,
+    13: 2020, 14: 2021, 15: 2022, 16: 2023, 17: 2024,
+}
+DEFAULT_MISSING_CODES: list[int] = [-97, -98]
+EDGE_COMPARISON_COLS: tuple[str, ...] = ("t514001", "t514003", "t514009", "t525206", "t514002")
+
+EDUCATION_CLUSTER_INFO: dict[int, str] = {
+    1: "0-2 (kein Abschluss, Hauptschule mit/ohne Ausbildung)",
+    2: "3-4 (Mittlere Reife mit/ohne Ausbildung)",
+    3: "5-8 (Hochschulreife, FH, Universitaet)",
+}
+
+VAR_LEXICON: dict[str, dict[str, str]] = {
+    "t510010": {
+        "label": "Einkommen",
+        "frage": "Monatliches Nettoeinkommen (Target)",
+        "antworten": "Numerisch; -97 Verweigerung, -98 Weiss nicht",
+    },
+    "t510011_g1": {
+        "label": "Einkommen (Kategorien)",
+        "frage": "Kategoriale Nachfrage zum Einkommen",
+        "antworten": "Einkommensklassen (Fallback bei -97/-98)",
+    },
+    "t520000": {
+        "label": "Koerpergewicht",
+        "frage": "Koerpergewicht in kg (Target)",
+        "antworten": "Numerisch; -97 Verweigerung, -98 Weiss nicht",
+    },
+    "Alter": {
+        "label": "Alter",
+        "frage": "Abgeleitet aus Erhebungsjahr minus Geburtsjahr",
+        "antworten": "Numerisch (Jahre)",
+    },
+    "t514001": {
+        "label": "Lebenszufriedenheit",
+        "frage": "Wie zufrieden sind Sie gegenwaertig, alles in allem, mit Ihrem Leben?",
+        "antworten": "Skala (typisch 0-10)",
+    },
+    "t514002": {
+        "label": "Zufriedenheit Besitz",
+        "frage": "Wie zufrieden sind Sie mit dem, was Sie haben (Geld und Dinge)?",
+        "antworten": "Skala (typisch 0-10)",
+    },
+    "t514003": {
+        "label": "Gesundheitszufriedenheit",
+        "frage": "Wie zufrieden sind Sie mit Ihrer Gesundheit?",
+        "antworten": "Skala (typisch 0-10)",
+    },
+    "t514009": {
+        "label": "Arbeitszufriedenheit",
+        "frage": "Wie zufrieden sind Sie mit Ihrer Arbeit?",
+        "antworten": "Skala (typisch 0-10)",
+    },
+    "t525206": {
+        "label": "Alkohol",
+        "frage": "Wie oft nehmen Sie ein alkoholisches Getraenk zu sich?",
+        "antworten": "1 Nie, 2 <=1x/Monat, 3 2-4x/Monat, 4 2-3x/Woche, 5 >=4x/Woche",
+    },
+    "t521050": {
+        "label": "Koerperliche Gesundheit (Tage)",
+        "frage": "An wie vielen Tagen in den letzten 30 Tagen ging es Ihnen wegen koerperlicher Gesundheit nicht gut?",
+        "antworten": "Numerisch (0-30 Tage)",
+    },
+    "t521051": {
+        "label": "Seelisches Befinden (Tage)",
+        "frage": "An wie vielen Tagen in den letzten 30 Tagen ging es Ihnen wegen seelischem Befinden nicht gut?",
+        "antworten": "Numerisch (0-30 Tage)",
+    },
+    "tx28101": {
+        "label": "Bildungsabschluss",
+        "frage": "Hoechster allgemeinbildender/beruflicher Bildungsabschluss",
+        "antworten": "0 kein, 1-2 Hauptschule, 3-4 Mittlere Reife, 5-6 Hochschulreife, 7 FH, 8 Uni",
+    },
+    "Schulabschluss_cluster": {
+        "label": "Bildung (Cluster)",
+        "frage": "Geclusterter Bildungsabschluss aus tx28101",
+        "antworten": "1: 0-2 | 2: 3-4 | 3: 5-8",
+    },
+    "t700001": {
+        "label": "Geschlecht",
+        "frage": "Geschlecht der Befragten",
+        "antworten": "1 maennlich, 2 weiblich",
+    },
+    "ts23223_g1": {
+        "label": "Arbeit: Stunden/Woche",
+        "frage": "Wie viele Stunden pro Woche arbeiten Sie dort derzeit?",
+        "antworten": "Numerisch",
+    },
+    "ts23901": {
+        "label": "Erwerbstaetigkeit",
+        "frage": "Aktuelle Erwerbstaetigkeit",
+        "antworten": "1 aktuell ja, 2 aktuell nein aber im letzten Jahr, 3 nicht im letzten Jahr",
+    },
+    "tx29003": {
+        "label": "Muttersprache deutsch",
+        "frage": "Deutsch als Muttersprache",
+        "antworten": "1 ja, 2 nein",
+    },
+    "th10025": {
+        "label": "Haushalt: Auskommen",
+        "frage": "Wie kommt Ihr Haushalt mit dem monatlichen Einkommen ueber die Runden?",
+        "antworten": "1 grosse Schwierigkeiten, 2 einige Schwierigkeiten, 3 einigermassen leicht, 4 leicht",
+    },
+    "t520001": {
+        "label": "Koerpergroesse",
+        "frage": "Koerpergroesse (in Imputation hilfreich, hier nicht im Missing-Check)",
+        "antworten": "Numerisch",
+    },
+    "t527101": {
+        "label": "Sport/Woche",
+        "frage": "Wie viele Stunden Sport pro Woche?",
+        "antworten": "1 <=1h, 2 >1-2h, 3 >2-4h, 4 >4h",
+    },
+}
+
+TARGET_CONFIG: dict[str, dict] = {
+    "t510010": {
+        "title": "Einkommen",
+        "wave": 7,
+        "num": ["t514001", "Alter", "t514002", "t514009", "ts23223_g1", "t521051"],
+        "cat": ["tx28101", "t700001", "ts23901", "tx29003", "th10025"],
+    },
+    "t520000": {
+        "title": "Koerpergewicht",
+        "wave": 7,
+        "num": ["Alter", "t527101", "t514001", "t514003", "t521050", "t521051", "t525206"],
+        "cat": ["tx28101", "t700001"],
+    },
+}
 
 
 @st.cache_data
 def load_stata_cols(file_path: Path, columns: tuple[str, ...] | None = None) -> pd.DataFrame:
+    """Laedt ausgewaehlte Spalten einer Stata-Datei oder gibt ein leeres DataFrame zurueck."""
     if not file_path.exists():
-        st.error(f"Datei nicht gefunden: {file_path}")
+        st.warning(f"Datei nicht gefunden: {file_path}")
         return pd.DataFrame()
 
     df, _ = pyreadstat.read_dta(
@@ -38,18 +165,16 @@ def load_stata_cols(file_path: Path, columns: tuple[str, ...] | None = None) -> 
 
 
 class AnalysePage:
-    def __init__(self, suf_dir: str, comp_dir: str):
+    """Deskriptive Missing-Analyse fuer Einkommen und Koerpergewicht in NEPS."""
+
+    def __init__(self, suf_dir: str, comp_dir: str, wave: int = 7):
+        """Initialisiert Pfade und Standardwelle."""
         self.suf_dir = Path(suf_dir)
         self.comp_dir = Path(comp_dir)
-
-    def resolve_path(self, base_dir: Path, relative_path: str) -> Path:
-        return base_dir / Path(relative_path)
-
-
-    def load_dataset(self, file_path: Path) -> pd.DataFrame:
-        return load_stata_cols(file_path, ())
+        self.wave = wave
 
     def load_all_datasets(self) -> dict[str, pd.DataFrame]:
+        """Laedt alle benoetigten NEPS-Datensaetze ohne WLE und ohne t733004."""
         file_cols: dict[str, tuple[Path, tuple[str, ...]]] = {
             "suf_profile": (
                 self.suf_dir / r"Stata14\SC6_CohortProfile_D_17-0-0.dta",
@@ -57,11 +182,16 @@ class AnalysePage:
             ),
             "suf_target": (
                 self.suf_dir / r"Stata14\SC6_pTarget_D_17-0-0.dta",
-                ("ID_t", "wave", "t510010", "t520000", "t700001", "t514001", "t514003"),
+                (
+                    "ID_t", "wave", "t510010", "t510011_g1", "t520000", "t520001",
+                    "t700001", "t514001", "t514002", "t514003", "t514009", "t525206",
+                    "t527101", "t527040", "t527017", "t514600", "t514602", "t700020",
+                    "t700101_g1", "t741001", "th10025", "t405000_g2", "t521050", "t521051",
+                ),
             ),
             "suf_basics": (
                 self.suf_dir / r"Stata14\SC6_Basics_D_17-0-0.dta",
-                ("ID_t", "t70000y", "tx28101", "tx29003"),
+                ("ID_t", "t70000y", "tx28101", "tx28102", "tx29003", "tx29004", "tx29005"),
             ),
             "suf_biography": (
                 self.suf_dir / r"Stata14\SC6_Biography_D_17-0-0.dta",
@@ -80,554 +210,381 @@ class AnalysePage:
                 datasets[key] = df
         return datasets
 
-    def run_my_analyses(self, data: dict[str, pd.DataFrame]) -> None:
-        st.subheader("Ergebnisse")
+    def _label(self, col: str) -> str:
+        """Gibt das deutsche Label einer Variable zurueck."""
+        return VAR_LEXICON.get(col, {}).get("label", col)
 
-        df_target = data["suf_target"]
-        df_basics = data["suf_basics"]
-        df_profile = data["suf_profile"]
-        #df_competencies = data["suf_competencies"]
-        df_spEmp = data["suf_spEmp"]
-        df_biography = data["suf_biography"]
-        #df_unemp = data["suf_unemp"]
+    def _has_usable_col(self, df: pd.DataFrame, col: str, min_unique: int = 2) -> bool:
+        """Prueft, ob eine Spalte existiert und genug Auspraegungen hat."""
+        return col in df.columns and df[col].dropna().nunique() >= min_unique
 
-        # def create_dataframe(target_var, wave):
-        #     # 1. Basis: CohortProfile & Alter berechnen
-        #     df = df_profile[df_profile["wave"] == wave][["ID_t", "wave", "tx8601y"]].copy()
-        #     df = df.merge(df_basics[["ID_t", "t70000y"]], on="ID_t", how="left")
-        #
-        #     valid_survey_year = df["tx8601y"].where(df["tx8601y"] > 0, np.nan)
-        #     valid_birth_year = df["t70000y"].where(df["t70000y"] > 0, np.nan)
-        #     df["Alter"] = valid_survey_year - valid_birth_year
-        #
-        #     # 2. Biography für die Welle filtern & spEmp über (ID_t, splink) daran mergen
-        #     bio_wave = df_biography[df_biography["wave"] == wave][["ID_t", "splink"]]
-        #     spemp_cols = df_spEmp[["ID_t", "splink", "ts23901"]]  # gewünschte spEmp-Spalten
-        #     bio_merged = bio_wave.merge(spemp_cols, on=["ID_t", "splink"], how="left")
-        #
-        #     # Falls eine Person mehrere Episoden in der Welle hat: 1 Zeile pro ID_t behalten
-        #     bio_merged = bio_merged.drop_duplicates(subset=["ID_t"])
-        #
-        #     # 3. Biography + spEmp an den Haupt-DataFrame mergen
-        #     df = df.merge(bio_merged, on="ID_t", how="left")
-        #
-        #     # 4. Zielvariable & restliche Kovariaten mergen
-        #     df_target_wave = df_target[df_target["wave"] == wave][
-        #         ["ID_t", target_var, "t700001", "t514001", "t514003"]
-        #     ]
-        #     df = df.merge(df_target_wave, on="ID_t", how="left")
-        #
-        #     df = df.merge(
-        #         df_basics[["ID_t", "tx28101", "tx29004"]],
-        #         on="ID_t",
-        #         how="left",
-        #     )
-        #
-        #     # 5. Umbenennen
-        #     df = df.rename(
-        #         columns={
-        #             "t700001": "Geschlecht",
-        #             "t514001": "Zufriedenheit_Leben",
-        #             "t514003": "Zufriedenheit_Gesundheit",
-        #             "tx28101": "Schulabschluss",
-        #             "ts23901": "erwerbstaetig",
-        #             "tx29004": "Staatsangehoerigkeit_deutsch",
-        #         }
-        #     )
-        #     st.write(df)
-        #     st.write(len(df))
-        #     st.write(df["Alter"].isnull().sum())
-        #     st.write(
-        #         "Werteverteilung von t510010 vor Filter:",
-        #         df[df[target_var] < 0][target_var].value_counts(),
-        #     )
-        #
-        #     return df
+    def _missing_mask(self, df: pd.DataFrame, target_var: str) -> pd.Series:
+        """Erzeugt eine Maske fuer echte Missing-Codes (-97 und -98)."""
+        return df[target_var].isin(DEFAULT_MISSING_CODES)
 
-        WAVE_YEARS = {
-            1: 2007, 2: 2009, 3: 2010, 4: 2011, 5: 2012, 6: 2013,
-            7: 2014, 8: 2015, 9: 2016, 10: 2017, 11: 2018, 12: 2019,
-            13: 2020, 14: 2021, 15: 2022, 16: 2023, 17: 2024,
-        }
+    def _merge_profile_and_age(self, df: pd.DataFrame, data: dict[str, pd.DataFrame], wave: int) -> pd.DataFrame:
+        """Mergt CohortProfile und Basics und berechnet das Alter."""
+        if "suf_profile" not in data or "suf_basics" not in data:
+            return df
+        profile = data["suf_profile"].loc[data["suf_profile"]["wave"] == wave, ["ID_t", "tx8601y"]].drop_duplicates("ID_t")
+        basics = data["suf_basics"].drop_duplicates("ID_t")
+        merged = df.merge(profile, on="ID_t", how="left").merge(basics, on="ID_t", how="left")
+        survey_year = merged["tx8601y"].where(merged["tx8601y"] > 0, np.nan).fillna(merged["wave"].map(WAVE_YEARS))
+        birth_year = merged["t70000y"].where(merged["t70000y"] > 0, np.nan)
+        merged["Alter"] = survey_year - birth_year
+        return merged
 
-        def create_dataframe(target_var: str, target_name: str, wave: int) -> pd.DataFrame:
-            # 1. Basis: pTarget für die gewünschte Welle
-            target_cols = ["ID_t", "wave", target_var, "t700001", "t514001", "t514003"]
-            df = df_target.loc[df_target["wave"] == wave, target_cols].drop_duplicates(subset=["ID_t"]).copy()
-            st.write(
-                f"Start pTarget (Welle {wave}): n = {len(df)} | {target_var} vorhanden: {df[target_var].notna().sum()}")
+    def _merge_emp_spell(self, df: pd.DataFrame, data: dict[str, pd.DataFrame], wave: int) -> pd.DataFrame:
+        """Mergt Erwerbsstatus und Wochenstunden aus Biography und spEmp."""
+        if "suf_biography" not in data or "suf_spEmp" not in data:
+            return df
+        bio = data["suf_biography"].loc[data["suf_biography"]["wave"] == wave, ["ID_t", "splink"]]
+        emp = data["suf_spEmp"].drop_duplicates(["ID_t", "splink"])
+        bio_emp = bio.merge(emp, on=["ID_t", "splink"], how="left").drop_duplicates("ID_t")
+        return df.merge(bio_emp[["ID_t", "ts23901", "ts23223_g1"]], on="ID_t", how="left")
 
-            # 2. CohortProfile für die Welle an df mergen
-            profile_w = df_profile.loc[df_profile["wave"] == wave, ["ID_t", "tx8601y"]].drop_duplicates(subset=["ID_t"])
-            df = df.merge(profile_w, on="ID_t", how="left")
-            st.write(f"Nach CohortProfile: n = {len(df)} | tx8601y vorhanden: {df['tx8601y'].notna().sum()}")
+    def build_wave_dataframe(self, data: dict[str, pd.DataFrame], wave: int) -> pd.DataFrame:
+        """Baut das Wellen-DataFrame aus Ziel-, Basis- und Biografiedaten."""
+        target = data["suf_target"]
+        df = target.loc[target["wave"] == wave].drop_duplicates("ID_t").copy()
+        df = self._merge_profile_and_age(df, data, wave)
+        return self._merge_emp_spell(df, data, wave)
 
-            # 3. Spell-Daten (spEmp) an Biography (für die Welle) und dann an df mergen
-            bio_wave = df_biography.loc[df_biography["wave"] == wave, ["ID_t", "splink"]].copy()
-            spemp_cols = df_spEmp[["ID_t", "splink", "ts23901", "ts23223_g1"]].drop_duplicates(
-                subset=["ID_t", "splink"])
-            bio_merged = bio_wave.merge(spemp_cols, on=["ID_t", "splink"], how="left").drop_duplicates(subset=["ID_t"])
+    def _render_lexicon_and_wave_missings(self, data: dict[str, pd.DataFrame]) -> None:
+        """Zeigt zu Beginn das Variablen-Lexikon sowie echte Missings einmal pro Welle."""
+        used_cols = ["Alter", "Schulabschluss_cluster"]
+        for cfg in TARGET_CONFIG.values():
+            used_cols.extend(cfg["num"])
+            used_cols.extend(cfg["cat"])
+        unique_cols = list(dict.fromkeys(used_cols))
 
-            df = df.merge(bio_merged[["ID_t", "ts23901", "ts23223_g1"]], on="ID_t", how="left")
-            st.write(f"Nach Biography + spEmp: n = {len(df)} | ts23901 vorhanden: {df['ts23901'].notna().sum()}")
-
-            # 4. Basics an df mergen & Alter berechnen
-            basics_cols = df_basics[["ID_t", "t70000y", "tx28101", "tx29003"]].drop_duplicates(subset=["ID_t"])
-            df = df.merge(basics_cols, on="ID_t", how="left")
-            st.write(f"Nach Basics: n = {len(df)}")
-
-            survey_year = df["tx8601y"].where(df["tx8601y"] > 0, np.nan).fillna(df["wave"].map(WAVE_YEARS))
-            birth_year = df["t70000y"].where(df["t70000y"] > 0, np.nan)
-            df["Alter"] = survey_year - birth_year
-
-            # 5. Umbenennen
-            return df.rename(
-                columns={
-                    "t700001": "Geschlecht",
-                    "t514001": "Zufriedenheit_Leben",
-                    "t514003": "Zufriedenheit_Gesundheit",
-                    "tx28101": "Schulabschluss",
-                    "ts23901": "erwerbstaetig",
-                    "ts23223_g1": "Wochenstunden_Arbeit",
-                    "tx29003": "Muttersprache_deutsch",
-                }
-            )
-
-
-            # # 1. Basis: CohortProfile für die gewünschte Welle
-            # df = df_profile.loc[df_profile["wave"] == wave, ["ID_t", "wave", "tx8601y"]].copy()
-            # st.write(f"Start CohortProfile (Welle {wave}): n = {len(df)}")
-            #
-            # # 2. Spell-Daten (spEmp) an Biography (für die Welle) und dann an df mergen
-            # bio_wave = df_biography.loc[df_biography["wave"] == wave, ["ID_t", "splink"]].copy()
-            # spemp_cols = df_spEmp[["ID_t", "splink", "ts23901", "ts23223_g1"]].drop_duplicates(["ID_t", "splink"])
-            # bio_merged = bio_wave.merge(spemp_cols, on=["ID_t", "splink"], how="left")
-            # bio_merged = bio_merged.drop_duplicates(subset=["ID_t"])
-            #
-            # df = df.merge(bio_merged[["ID_t", "ts23901", "ts23223_g1"]], on="ID_t", how="left")
-            # st.write(f"Nach Biography + spEmp: n = {len(df)} | ts23901 vorhanden: {df['ts23901'].notna().sum()}")
-            #
-            # # 3. pTarget für die Welle an df mergen
-            # target_cols = ["ID_t", target_var, "t700001", "t514001", "t514003"]
-            # target_wave = df_target.loc[df_target["wave"] == wave, target_cols].drop_duplicates(subset=["ID_t"])
-            # df = df.merge(target_wave, on="ID_t", how="left")
-            # st.write(f"Nach pTarget: n = {len(df)} | {target_var} vorhanden: {df[target_var].notna().sum()}")
-            #
-            # # 4. Basics an df mergen & Alter berechnen
-            # basics_cols = df_basics[["ID_t", "t70000y", "tx28101", "tx29003"]].drop_duplicates(subset=["ID_t"])
-            # df = df.merge(basics_cols, on="ID_t", how="left")
-            # st.write(f"Nach Basics: n = {len(df)}")
-            #
-            # valid_survey_year = df["tx8601y"].where(df["tx8601y"] > 0, np.nan)
-            # survey_year = valid_survey_year.fillna(df["wave"].map(WAVE_YEARS))
-            # valid_birth_year = df["t70000y"].where(df["t70000y"] > 0, np.nan)
-            # df["Alter"] = survey_year - valid_birth_year
-            #
-            # # 5. Umbenennen
-            # df = df.rename(
-            #     columns={
-            #         "t700001": "Geschlecht",
-            #         "t514001": "Zufriedenheit_Leben",
-            #         "t514003": "Zufriedenheit_Gesundheit",
-            #         "tx28101": "Schulabschluss",
-            #         "ts23901": "erwerbstaetig",
-            #         "ts23223_g1": "Wochenstunden_Arbeit",
-            #         "tx29003": "Muttersprache_deutsch",
-            #     }
-            # )
-            #
-            # return df
-
-
-
-        def filter_target_base(df: pd.DataFrame, target_var: str, missing_codes: list[int] = [-97, -98]) -> pd.DataFrame:
-            """Filtert die Grundgesamtheit: nur gültige Zielwerte und echte Missings (-97/-98)."""
-            valid_mask = (df[target_var] >= 0) | (df[target_var].isin(missing_codes))
-            return df[valid_mask].copy()
-
-        def clean_covariates(df: pd.DataFrame, covariate_cols: list[str]) -> pd.DataFrame:
-            """Ersetzt alle negativen NEPS-Missing-Codes in Kovariaten durch NaN."""
-            cleaned = df.copy()
-            for col in covariate_cols:
-                cleaned[col] = cleaned[col].where(cleaned[col] >= 0, np.nan)
-            return cleaned
-
-        def calc_missing_rate(
-                df: pd.DataFrame,
-                target_col: str,
-                missing_codes: list[int] = [-97, -98],
-        ) -> tuple[int, int, float]:
-            """Berechnet Missing-Anzahl (-97/-98), Gesamtzeilen und Missing-Quote in Prozent."""
-            mask = create_indicator(df, target_col, missing_codes)
-            missing_count = int(mask.sum())
-            total_count = len(df)
-            missing_pct = (missing_count / total_count * 100) if total_count > 0 else 0.0
-            return missing_count, total_count, missing_pct
-
-        def log_missing_rates(
-                df: pd.DataFrame,
-                target_cols: list[str],
-                missing_codes: list[int] = [-97, -98],
-        ) -> None:
-            """Gibt die Missing-Quoten für mehrere Zielvariablen in Streamlit aus."""
-            for col in target_cols:
-                missing_count, total_count, missing_pct = calc_missing_rate(df, col, missing_codes)
-                st.write(f"{col}: {missing_count} / {total_count} ({missing_pct:.1f} % Missing)")
-
-
-        def create_indicator(df,target_var: str, indicator_col: str, missing_codes: list[int] = [-97, -98]) -> None:
-            """Erstellt eine dichotome Ausfallvariable (1 = Missing, 0 = Beobachtet)."""
-            df[indicator_col] = df[target_var].isin(missing_codes).astype(int)
-
-
-        def t_test(df, feature_var, indicator_col):
-            """Führt den Welch-t-Test auf einer metrischen Variable durch."""
-            valid_df = df.dropna(subset=[feature_var, indicator_col])
-            obs = valid_df[valid_df[indicator_col] == 0][feature_var]
-            miss = valid_df[valid_df[indicator_col] == 1][feature_var]
-            t_stat, p_val = stats.ttest_ind(obs, miss, equal_var=False)
-            return obs, miss, t_stat, p_val
-
-        def display_t_test_results(df, feature_var: str, indicator_col: str, target_label) -> None:
-            """Gibt die Ergebnisse des t-Tests in Streamlit aus."""
-            obs, miss, t_stat, p_val = t_test(df, feature_var, indicator_col)
-
-            st.write(f"### t-Test: {feature_var} nach Missing-Status {target_label}:")
-            st.write(
-                f"Gruppe {target_label} vorhanden (0): n = {len(obs)} (Mittelwert {feature_var}: {obs.mean():.2f})"
-            )
-            st.write(
-                f"Gruppe {target_label} fehlend (1): n = {len(miss)} (Mittelwert {feature_var}: {miss.mean():.2f})"
-            )
-            #st.write(f"Missing-Anteil: {len(miss)/len(obs)*100:.2f}%")
-            st.write(f"t-Statistik: {t_stat:.4f}, p-Wert: {p_val:.4f}")
-
-
-        def create_cross_tab(df, cat_var: str, indicator_col: str):
-            return pd.crosstab(df[cat_var], df[indicator_col])
-
-        def chi_squared(df_with_indicator_col, target_var: str, indicator_col: str):
-            cross_tab = create_cross_tab(df_with_indicator_col, target_var, indicator_col)
-            chi2, p_val, dof, _ = stats.chi2_contingency(cross_tab)
-            return chi2, p_val, dof
-
-        def display_chi_squared_results(df_with_indicator_col, target_var: str, indicator_col: str):
-            chi2, p_val, dof = chi_squared(df_with_indicator_col, target_var, indicator_col)
-            st.write(f"### Chi²-Unabhängigkeitstest für Kovariable {target_var}:")
-            st.write(f"Chi²-Statistik: {chi2:.4f}")
-            st.write(f"Freiheitsgrade (dof): {dof}")
-            st.write(f"p-Wert: {p_val:.4f}")
-
-        def cramers_v(df_with_indicator_col, target_var, indicator_col: str):
-            cross_tab = create_cross_tab(df_with_indicator_col, target_var, indicator_col)
-            chi2, p_val, dof, _ = stats.chi2_contingency(cross_tab)
-            k = len(cross_tab)
-            m = len(cross_tab.columns)
-            n = cross_tab.values.sum()
-            denom = n * min(k - 1, m - 1)
-            v = np.sqrt(chi2 / denom) if denom > 0 else 0.0
-            return v, p_val,
-
-        def display_Cramers_V_results(df_with_indicator_col, target_var, indicator_col: str):
-            v, p_val = cramers_v(df_with_indicator_col, target_var, indicator_col)
-            st.write(f"### Cramers V für Kovariable {target_var}:")
-            st.write(f"p-Wert: {p_val:.4f}")
-            st.write(f"Cramers V: {v:.4f}")
-
-        def cluster_variable(s: pd.Series) -> pd.Series:
-            """Clustert eine Variable dynamisch anhand der Anzahl vorhandener Ausprägungen."""
-            n_unique = s.nunique(dropna=True)
-
-            if n_unique <= 3:
-                return s
-            n_clusters = 2 if n_unique <= 6 else 3
-
-            clustered = pd.qcut(s, q=n_clusters, labels=False, duplicates="drop")
-            return clustered.add(1)
-
-        def cluster_schulabschluss(s: pd.Series) -> pd.Series:
-            """Gruppiert Schulabschlüsse in 3 fachliche Stufen (1: 0-2, 2: 3-4, 3: 5-8)."""
-            bins = [-np.inf, 2, 4, np.inf]
-            return pd.cut(s, bins=bins, labels=[1, 2, 3], right=True)
-
-
-        def create_boxplot(
-                df: pd.DataFrame,
-                feature_var: str,
-                indicator_col: str,
-                target_label: str,
-                feature_label: str = "Alter (in Jahren)",
-        ):
-            """Erstellt einen Boxplot der Altersverteilung getrennt nach Missing-Status der Zielvariable."""
-            plot_df = df[[feature_var, indicator_col]].dropna().copy()
-            plot_df["Status"] = plot_df[indicator_col].map(
-                {
-                    0: f"{target_label} vorhanden (0)",
-                    1: f"{target_label} fehlend (1)",
-                }
-            )
-
-            fig, ax = plt.subplots(figsize=(6, 4))
-            sns.boxplot(
-                data=plot_df,
-                x="Status",
-                y=feature_var,
-                ax=ax,
-                showmeans=True,
-                meanprops={
-                    "marker": "D",
-                    "markerfacecolor": "white",
-                    "markeredgecolor": "black",
-                },
-            )
-            ax.set_title(f"Missings bei {target_label} nach {feature_label}")
-            ax.set_xlabel("")
-            ax.set_ylabel(feature_label)
-            plt.tight_layout()
-            return fig
-
-        def display_boxplot(
-                df: pd.DataFrame,
-                feature_var: str,
-                indicator_col: str,
-                target_label: str,
-                feature_label: str = "Alter (in Jahren)",
-        ) -> None:
-            """Zeigt den Boxplot in Streamlit an."""
-            fig = create_boxplot(
-                df, feature_var, indicator_col, target_label, feature_label
-            )
-            st.pyplot(fig)
-
-        def create_categorical_missing_plot(
-                df: pd.DataFrame,
-                cat_var: str,
-                indicator_col: str,
-                target_label: str,
-                cat_label: str,
-        ):
-            """Plottet Missing-Rate (in %) je Kategorie inkl. Fallzahl n."""
-            plot_df = df[[cat_var, indicator_col]].dropna().copy()
-            summary = (
-                plot_df.groupby(cat_var)[indicator_col]
-                .agg(rate=lambda s: s.mean() * 100, count="count")
-                .reset_index()
-            )
-
-            fig, ax = plt.subplots(figsize=(7, 4))
-            bars = ax.bar(
-                summary[cat_var].astype(str), summary["rate"], color="#4C72B0"
-            )
-
-            # Prozentwert und Fallzahl (n) direkt über den Balken anzeigen
-            for bar, (_, row) in zip(bars, summary.iterrows()):
-                height = bar.get_height()
-                ax.text(
-                    bar.get_x() + bar.get_width() / 2,
-                    height + 0.3,
-                    f"{height:.1f}%\n(n={int(row['count'])})",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8,
-                )
-
-            ax.set_ylim(0, summary["rate"].max() * 1.25 + 1)
-            ax.set_title(f"Missing-Anteil bei {target_label} nach {cat_label}")
-            ax.set_xlabel(cat_label)
-            ax.set_ylabel("Missing-Anteil in %")
-            plt.tight_layout()
-            return fig
-
-        def display_categorical_missing_plot(
-                df: pd.DataFrame,
-                cat_var: str,
-                indicator_col: str,
-                target_label: str,
-                cat_label: str,
-        ) -> None:
-            """Zeigt das Balkendiagramm für kategoriale Variablen in Streamlit an."""
-            fig = create_categorical_missing_plot(
-                df, cat_var, indicator_col, target_label, cat_label
-            )
-            st.pyplot(fig)
-
-
-        def run_multivariate_missing_check(
-                df: pd.DataFrame,
-                indicator_col: str,
-                numeric_cols: list[str],
-                categorical_cols: list[str],
-                target_label: str,
-        ) -> None:
-            x = df[numeric_cols + categorical_cols]
-            y = df[indicator_col]
-
-            # Stratifizierter Split, damit in Train und Test gleich viele Missings (~7%) liegen
-            x_train, x_test, y_train, y_test = train_test_split(
-                x, y, test_size=0.3, stratify=y, random_state=42
-            )
-
-            # Vorverarbeitung: Zahlen auffüllen & skalieren, Kategorien per One-Hot kodieren
-            preprocessor = ColumnTransformer(
-                transformers=[
-                    ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), numeric_cols),
-                    ("cat", make_pipeline(SimpleImputer(strategy="most_frequent"),
-                                          OneHotEncoder(drop="first", handle_unknown="ignore")), categorical_cols),
-                ]
-            )
-
-            # 1. Logit-Modell
-            logit_model = make_pipeline(
-                preprocessor,
-                LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42),
-            )
-            logit_model.fit(x_train, y_train)
-            logit_probs = logit_model.predict_proba(x_test)[:, 1]
-            logit_auc = roc_auc_score(y_test, logit_probs)
-
-            rf_model = make_pipeline(
-                preprocessor,
-                RandomForestClassifier(n_estimators=200, max_depth=4, class_weight="balanced", random_state=42),
-            )
-            rf_model.fit(x_train, y_train)
-            rf_probs = rf_model.predict_proba(x_test)[:, 1]
-            rf_auc = roc_auc_score(y_test, rf_probs)
-
-            # Ausgabe ROC-AUC
-            st.subheader(f"Multivariater Vergleich ({target_label})")
-            st.write(f"**Logit ROC-AUC:** {logit_auc:.3f}")
-            st.write(f"**Random Forest ROC-AUC:** {rf_auc:.3f}")
-
-            # Konfusionsmatrizen nebeneinander
-            fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-            ConfusionMatrixDisplay.from_estimator(
-                logit_model, x_test, y_test, display_labels=["Vorhanden", "Fehlend"], cmap="Blues", ax=axes[0],
-                colorbar=False
-            )
-            axes[0].set_title(f"Logit (AUC = {logit_auc:.2f})")
-
-            ConfusionMatrixDisplay.from_estimator(
-                rf_model, x_test, y_test, display_labels=["Vorhanden", "Fehlend"], cmap="Blues", ax=axes[1],
-                colorbar=False
-            )
-            axes[1].set_title(f"Random Forest (AUC = {rf_auc:.2f})")
-
-            plt.tight_layout()
-            st.pyplot(fig)
-
-        def show_school_missing_counts(df: pd.DataFrame, indicator_col: str,
-                                       school_col: str = "Schulabschluss") -> None:
-            """Zeigt pro Schulabschluss-Kategorie, wie viele Fälle und wie viele Missings (1) vorliegen."""
-            tab = pd.crosstab(df[school_col].fillna(-1), df[indicator_col].fillna(-1))
-            st.write("Kreuztabelle Schulabschluss vs. Missing-Indikator:")
-            st.dataframe(tab)
-
-        def run_logit_clean(
-                df: pd.DataFrame,
-                indicator_col: str,
-                numeric_cols: list[str],
-                categorical_cols: list[str],
-        ) -> None:
-            """Schätzt Logit mit Odds Ratios und fängt Trennungs-/Konvergenzprobleme sauber ab."""
-            cols = [indicator_col] + numeric_cols + categorical_cols
-            data = df[cols].dropna().copy()
-
-            cat_terms = [f"C({c})" for c in categorical_cols]
-            formula = f"{indicator_col} ~ " + " + ".join(numeric_cols + cat_terms)
-            model = smf.logit(formula=formula, data=data).fit(disp=False, maxiter=200)
-
-            or_df = pd.DataFrame({
-                "Odds_Ratio": np.exp(model.params),
-                "CI_unten": np.exp(model.conf_int()[0]),
-                "CI_oben": np.exp(model.conf_int()[1]),
-                "p_Wert": model.pvalues,
+        lex_rows = []
+        for col in unique_cols:
+            info = VAR_LEXICON.get(col, {})
+            lex_rows.append({
+                "Variable": col,
+                "Label": info.get("label", col),
+                "Frage": info.get("frage", ""),
+                "Antwortmoeglichkeiten": info.get("antworten", ""),
             })
+        with st.expander("Variablen-Lexikon (verwendete Kovariablen)", expanded=True):
+            st.dataframe(pd.DataFrame(lex_rows), hide_index=True)
+            st.caption(
+                "Bildungs-Clustering (tx28101): "
+                + " | ".join(f"Cluster {k}: {v}" for k, v in EDUCATION_CLUSTER_INFO.items())
+            )
 
-            # Extremwerte durch Separation kenntlich machen, damit sie nicht verzerren
-            or_df["Auffaellig_Separation"] = (or_df["Odds_Ratio"] > 100) | (or_df["Odds_Ratio"] < 0.01)
-            st.write(f"**n = {int(model.nobs)} | Gesamtmodell LLR p-Wert = {model.llr_pvalue:.4f}**")
+        waves = sorted({cfg["wave"] for cfg in TARGET_CONFIG.values()})
+        for wave in waves:
+            df_wave = self.build_wave_dataframe(data, wave=wave)
+            wave_targets = [var for var, cfg in TARGET_CONFIG.items() if cfg["wave"] == wave and var in df_wave.columns]
+            rows = []
+            for var in wave_targets:
+                total = len(df_wave)
+                m97 = int((df_wave[var] == -97).sum())
+                m98 = int((df_wave[var] == -98).sum())
+                rows.append({
+                    "Zielvariable": f"{self._label(var)} ({var})",
+                    "n_Welle": total,
+                    "echte_Missings (-97/-98)": m97 + m98,
+                    "-97": m97,
+                    "-98": m98,
+                    "Anteil_%": round((m97 + m98) / total * 100, 1) if total else 0.0,
+                })
+            st.markdown(f"**Missings der Zielvariablen in Welle {wave}:**")
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+
+    def _clean_non_negative(self, df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+        """Setzt negative NEPS-Codes in Kovariaten auf NaN."""
+        out = df.copy()
+        for col in cols:
+            if col in out.columns:
+                num = pd.to_numeric(out[col], errors="coerce")
+                out[col] = num.where(num >= 0, np.nan)
+        return out
+
+    def _cluster_schulabschluss(self, s: pd.Series) -> pd.Series:
+        """Clustert tx28101 in 3 Stufen (1: 0-2, 2: 3-4, 3: 5-8)."""
+        num = pd.to_numeric(s, errors="coerce")
+        cut = pd.cut(num, bins=[-np.inf, 2, 4, np.inf], labels=[1, 2, 3], right=True)
+        return pd.Series(np.asarray(cut, dtype=float), index=s.index)
+
+    def _covariate_missing_table(self, df_wave: pd.DataFrame, target_var: str, cols: list[str]) -> pd.DataFrame:
+        """Zeigt Missing-Zahlen fuer Zielvariable und Kovariaten auf dem Wellen-DataFrame."""
+        total = len(df_wave)
+        rows = []
+        for col in [target_var] + cols:
+            if col not in df_wave.columns:
+                continue
+            num = pd.to_numeric(df_wave[col], errors="coerce")
+            valid = int((num >= 0).sum())
+            code_miss = int(num.isin(DEFAULT_MISSING_CODES).sum())
+            other_miss = total - valid - code_miss
+            rows.append({
+                "Variable": self._label(col),
+                "Rolle": "Target" if col == target_var else "Kovariate",
+                "gueltig": valid,
+                "-97/-98": code_miss,
+                "sonst_fehlend": other_miss,
+                "missing_%": round((code_miss + other_miss) / total * 100, 1) if total else 0.0,
+            })
+        return pd.DataFrame(rows)
+
+    def _income_fallback_block(self, df: pd.DataFrame) -> None:
+        """Zeigt den Fallback auf t510011_g1 inkl. Einordnung zum Unbehagen."""
+        if "t510011_g1" not in df.columns:
+            return
+        rows = []
+        for label, code in [("Verweigert (-97)", -97), ("Weiss nicht (-98)", -98)]:
+            sub = df.loc[df["t510010"] == code, "t510011_g1"]
+            ans = int((sub >= 0).sum())
+            rows.append({
+                "Status": label,
+                "n": len(sub),
+                "Antwort_t510011_g1": ans,
+                "Anteil_%": round(ans / len(sub) * 100, 1) if len(sub) else 0.0,
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True)
+        st.caption(
+            "Hinweis: Viele -97/-98-Faelle beantworten noch die kategoriale Frage (t510011_g1) – "
+            "das zeigt Unbehagen bei der exakten Antwort."
+        )
+
+    def _calc_smd(self, obs: pd.Series, miss: pd.Series) -> float:
+        """Berechnet die standardisierte Mittelwertdifferenz."""
+        pooled = np.sqrt((obs.var(ddof=1) + miss.var(ddof=1)) / 2)
+        return 0.0 if pooled == 0 or np.isnan(pooled) else float((miss.mean() - obs.mean()) / pooled)
+
+    def _bivariate_numeric(self, df: pd.DataFrame, cols: list[str], indicator: str) -> pd.DataFrame:
+        """Berechnet Mittelwerte, SMD, Welch-t und p-Wert fuer metrische Kovariaten."""
+        rows = []
+        for col in cols:
+            if not self._has_usable_col(df, col):
+                continue
+            sub = df[[col, indicator]].dropna()
+            obs = sub.loc[sub[indicator] == 0, col]
+            miss = sub.loc[sub[indicator] == 1, col]
+            if len(obs) < 2 or len(miss) < 2:
+                continue
+            t_stat, p_val = stats.ttest_ind(obs, miss, equal_var=False)
+            rows.append({
+                "Variable": self._label(col),
+                "Mean_OK": round(float(obs.mean()), 2),
+                "Mean_Miss": round(float(miss.mean()), 2),
+                "SMD": round(self._calc_smd(obs, miss), 3),
+                "p_Welch": round(float(p_val), 4),
+            })
+        return pd.DataFrame(rows)
+
+    def _bivariate_categorical(self, df: pd.DataFrame, cols: list[str], indicator: str) -> pd.DataFrame:
+        """Berechnet Cramers V, p-Wert und Missing-Spannweite."""
+        rows = []
+        for col in cols:
+            if not self._has_usable_col(df, col):
+                continue
+            sub = df[[col, indicator]].dropna()
+            tab = pd.crosstab(sub[col].astype(str), sub[indicator])
+            if tab.empty or min(tab.shape) < 2:
+                continue
+            chi2, p_val, _, _ = stats.chi2_contingency(tab)
+            denom = tab.to_numpy().sum() * (min(tab.shape) - 1)
+            v = float(np.sqrt(chi2 / denom)) if denom > 0 else 0.0
+            rates = sub.groupby(sub[col].astype(str), observed=True)[indicator].mean().mul(100)
+            rows.append({
+                "Variable": self._label(col),
+                "Cramers_V": round(v, 3),
+                "p_Chi2": round(float(p_val), 4),
+                "Min_%": round(float(rates.min()), 1),
+                "Max_%": round(float(rates.max()), 1),
+            })
+        return pd.DataFrame(rows).sort_values("Cramers_V", ascending=False) if rows else pd.DataFrame()
+
+    def _plot_bar(self, df: pd.DataFrame, col: str, indicator: str, title: str, ax) -> None:
+        """Zeichnet ein kompaktes Balkendiagramm der Missing-Rate inkl. n je Kategorie."""
+        plot_df = df[[col, indicator]].dropna().copy()
+        plot_df["Grp"] = plot_df[col].astype(str)
+        summary = (
+            plot_df.groupby("Grp", observed=True)[indicator]
+            .agg(rate=lambda s: float(s.mean()) * 100, count="count")
+            .reset_index()
+        )
+        bars = ax.bar(summary["Grp"], summary["rate"], color="#4C72B0")
+        for bar, (_, row) in zip(bars, summary.iterrows()):
+            h = bar.get_height()
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                h + 0.4,
+                f"{h:.1f}%\n(n={int(row['count'])})",
+                ha="center",
+                va="bottom",
+                fontsize=6.5,
+            )
+        max_h = float(summary["rate"].max()) if not summary.empty else 0.0
+        ax.set_ylim(0, max(max_h * 1.3 + 1, 5))
+        ax.set_title(f"{title}: Missing-Quote nach {self._label(col)}", fontsize=8)
+        ax.set_ylabel("Missing (%)", fontsize=7.5)
+        ax.tick_params(axis="x", rotation=0, labelsize=7)
+        ax.tick_params(axis="y", labelsize=7)
+
+    def _plot_boxplot(self, df: pd.DataFrame, col: str, indicator: str, title: str, ax) -> None:
+        """Zeichnet einen Boxplot mit Fehlend links, Vorhanden rechts und Punkt als Mittelwert."""
+        plot_df = df[[col, indicator]].dropna().copy()
+        plot_df["Status"] = plot_df[indicator].map({1: "Fehlend", 0: "Vorhanden"})
+        sns.boxplot(
+            data=plot_df,
+            x="Status",
+            y=col,
+            order=["Fehlend", "Vorhanden"],
+            ax=ax,
+            showmeans=True,
+            meanprops={
+                "marker": "o",
+                "markerfacecolor": "white",
+                "markeredgecolor": "black",
+                "markersize": 4.5,
+            },
+            width=0.5,
+        )
+        ax.set_title(f"{title}: {self._label(col)} (Fehlend vs. Vorhanden)", fontsize=8)
+        ax.set_xlabel("")
+        ax.tick_params(axis="x", rotation=0, labelsize=7)
+        ax.tick_params(axis="y", labelsize=7)
+
+    def _plot_satisfaction_edges(self, df: pd.DataFrame, col: str, indicator: str, title: str, ax) -> None:
+        """Zeichnet Balken fuer die Verteilung einer Skala (Raender & Gruppen-n in der Legende)."""
+        plot_df = df[[col, indicator]].dropna().copy()
+        plot_df["Skala"] = pd.to_numeric(plot_df[col], errors="coerce").round().astype("Int64")
+        plot_df = plot_df.dropna(subset=["Skala"])
+        plot_df["Status"] = plot_df[indicator].map({1: "Fehlend", 0: "Vorhanden"})
+
+        ct = pd.crosstab(plot_df["Skala"], plot_df["Status"], normalize="columns").mul(100)
+        cols_order = [c for c in ["Fehlend", "Vorhanden"] if c in ct.columns]
+        counts = plot_df["Status"].value_counts()
+        rename_map = {k: f"{k} (n={int(counts.get(k, 0))})" for k in cols_order}
+
+        ct[cols_order].rename(columns=rename_map).plot(
+            kind="bar", ax=ax, color=["#DD8452", "#4C72B0"], width=0.8
+        )
+        ax.set_title(f"{title}: {self._label(col)} – Verteilung & Raender", fontsize=8)
+        ax.set_xlabel("")
+        ax.set_ylabel("Anteil (%)", fontsize=7.5)
+        ax.tick_params(axis="x", rotation=0, labelsize=7)
+        ax.tick_params(axis="y", labelsize=7)
+        ax.legend(fontsize=6.5)
+
+    def _render_compact_charts(self, df: pd.DataFrame, num_cols: list[str], cat_cols: list[str], indicator: str, title: str) -> None:
+        """Rendert kleine Grafiken im 2-Spalten-Raster."""
+        tasks: list[tuple[str, str]] = []
+        for c in cat_cols:
+            if self._has_usable_col(df, c):
+                tasks.append(("bar", c))
+        for c in num_cols:
+            if self._has_usable_col(df, c):
+                tasks.append(("box", c))
+                if c in EDGE_COMPARISON_COLS:
+                    tasks.append(("sat", c))
+
+        cols = st.columns(2)
+        for i, (kind, col) in enumerate(tasks):
+            fig, ax = plt.subplots(figsize=(5.0, 2.7))
+            if kind == "bar":
+                self._plot_bar(df, col, indicator, title, ax)
+            elif kind == "sat":
+                self._plot_satisfaction_edges(df, col, indicator, title, ax)
+            else:
+                self._plot_boxplot(df, col, indicator, title, ax)
+            plt.tight_layout()
+            cols[i % 2].pyplot(fig)
+            plt.close(fig)
+
+    def _logit_and_or(self, df: pd.DataFrame, indicator: str, num_cols: list[str], cat_cols: list[str]) -> None:
+        """Berechnet Logit-AUC und Odds Ratios auf vollstaendigen Faellen ohne Imputation."""
+        valid_num = [c for c in num_cols if self._has_usable_col(df, c)]
+        valid_cat = [c for c in cat_cols if self._has_usable_col(df, c)]
+        data = df[[indicator] + valid_num + valid_cat].dropna().copy()
+        if len(data) < 50 or data[indicator].nunique() < 2:
+            st.caption("Multivariater Logit-Check uebersprungen.")
+            return
+
+        x = data[valid_num + valid_cat]
+        y = data[indicator]
+        x_tr, x_te, y_tr, y_te = train_test_split(x, y, test_size=0.3, stratify=y, random_state=42)
+        prep = ColumnTransformer([
+            ("num", StandardScaler(), valid_num),
+            ("cat", OneHotEncoder(drop="first", handle_unknown="ignore"), valid_cat),
+        ])
+        model = make_pipeline(prep, LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42))
+        model.fit(x_tr, y_tr)
+        auc = round(float(roc_auc_score(y_te, model.predict_proba(x_te)[:, 1])), 3)
+        st.dataframe(pd.DataFrame([{"Logit_AUC": auc, "n_complete": len(data)}]), hide_index=True)
+
+        terms = list(valid_num) + [f"C({c})" for c in valid_cat]
+        try:
+            sm_model = smf.logit(formula=f"{indicator} ~ " + " + ".join(terms), data=data).fit(disp=False, maxiter=200)
+            ci = sm_model.conf_int()
+            or_df = pd.DataFrame({
+                "Odds Ratio": np.exp(sm_model.params),
+                "CI_low": np.exp(ci[0]),
+                "CI_high": np.exp(ci[1]),
+                "p": sm_model.pvalues,
+            }).drop(index="Intercept", errors="ignore")
+            or_df.index = [
+                self._label(idx.split("[")[0].replace("C(", "").rstrip(")")) if idx.startswith("C(") else self._label(idx)
+                for idx in or_df.index
+            ]
             st.dataframe(or_df.round(4))
+        except Exception:
+            st.caption("Odds Ratios nicht stabil schaetzbar.")
 
+    def run_target_analysis(self, data: dict[str, pd.DataFrame], target_var: str) -> None:
+        """Fuehrt die deskriptive Missing-Analyse fuer eine Zielvariable aus."""
+        cfg = TARGET_CONFIG[target_var]
+        wave = cfg["wave"]
+        title = cfg["title"]
+        df_wave = self.build_wave_dataframe(data, wave=wave)
+        if target_var not in df_wave.columns:
+            return
 
-        def run_missing_analysis(title: str, target_var: str, wave = 10, missing_codes: list[int] = [-97, -98]) -> None:
-            """Führt die komplette Missing-Analyse für eine Zielvariable aus."""
-            st.write(f"### {title}:")
-            df = create_dataframe(target_var, title, wave)
-            st.write("1. Nach create_dataframe (p-target):", len(df))
+        with st.expander(f"{title} ({target_var}) - Welle {wave}", expanded=True):
+            if target_var == "t510010":
+                self._income_fallback_block(df_wave)
 
+            raw_covs = [c for c in (cfg["num"] + cfg["cat"]) if c != "Alter" and c in df_wave.columns]
+            st.dataframe(self._covariate_missing_table(df_wave, target_var, raw_covs), hide_index=True)
 
-            # Grundgesamtheit auf Zielvariable filtern & Kovariaten bereinigen
-            df = filter_target_base(df,target_var, missing_codes)
-            st.write("2. Nach filter_target_base (gültiges Einkommen + -97/-98):", len(df))
+            base = df_wave.loc[(df_wave[target_var] >= 0) | df_wave[target_var].isin(DEFAULT_MISSING_CODES)].copy()
+            num_cols = [c for c in cfg["num"] if c in base.columns]
+            cat_cols = [c for c in cfg["cat"] if c in base.columns]
 
-            #df_missings = create_indicator(df, target_var, missing_codes)
+            base = self._clean_non_negative(base, num_cols + cat_cols)
+            if "tx28101" in base.columns:
+                base["Schulabschluss_cluster"] = self._cluster_schulabschluss(base["tx28101"])
+                cat_cols = [c if c != "tx28101" else "Schulabschluss_cluster" for c in cat_cols]
 
-
-            covariates = ["Geschlecht", "Zufriedenheit_Leben", "Zufriedenheit_Gesundheit", "Alter", "Schulabschluss", "erwerbstaetig", "Wochenstunden_Arbeit", "Muttersprache_deutsch"]
-            df = clean_covariates(df, covariates)
-            # for col in ["Zufriedenheit_Leben", "Zufriedenheit_Gesundheit"]:
-            #      df[f"{col}_cluster"] = cluster_variable(df[col])
-            df["Schulabschluss_cluster"] = cluster_schulabschluss(df["Schulabschluss"])
-            st.write(df)
-            #st.write("3. Gültige Alterswerte (nicht NaN):", df["Alter"].notna().sum())
-
-            # Indikator & t-Test für Alter
             indicator = f"missing_{target_var}"
-            create_indicator(df, target_var, indicator, missing_codes)
-            display_t_test_results(df, "Alter", indicator, title)
-            display_boxplot(df, "Alter", indicator, title)
-            display_t_test_results(df, "Wochenstunden_Arbeit", indicator, title)
-            display_boxplot(df, "Wochenstunden_Arbeit", indicator, title, "Arbeitsstunden_Woche")
-            display_t_test_results(df, "Zufriedenheit_Leben", indicator, title)
-            display_boxplot(df, "Zufriedenheit_Leben", indicator, title, "Lebenszufriednheit")
+            base[indicator] = self._missing_mask(base, target_var).astype(int)
 
+            st.dataframe(self._bivariate_numeric(base, num_cols, indicator), hide_index=True)
+            cat_tbl = self._bivariate_categorical(base, cat_cols, indicator)
+            if not cat_tbl.empty:
+                st.dataframe(cat_tbl, hide_index=True)
 
-            st.write("Verteilung Indikator (0=vorhanden, 1=fehlend):", df[indicator].value_counts())
-            # Chi²-Tests (clean_covariates hat negative Codes bereits zu NaN gemacht!)
-            categorial_cov = ["Geschlecht", "Zufriedenheit_Leben", "Zufriedenheit_Gesundheit", "Schulabschluss_cluster", "erwerbstaetig", "Muttersprache_deutsch"]
-            for cov in categorial_cov:
-                label = cov.replace("_", " ")
-                display_chi_squared_results(df, cov, indicator)
-                display_Cramers_V_results(df, cov, indicator)
-                st.dataframe(create_cross_tab(df, cov, indicator))
-                display_categorical_missing_plot(df, cov, indicator, title, label)
+            self._render_compact_charts(base, num_cols, cat_cols, indicator, title)
+            mv_num = [c for c in num_cols if c != target_var]
+            self._logit_and_or(base, indicator, mv_num, cat_cols)
 
-            numeric_cols = ["Alter", "Zufriedenheit_Leben", "Zufriedenheit_Gesundheit"]
-            categorical_cols = ["Geschlecht", "Schulabschluss_cluster", "erwerbstaetig"]
-
-            run_multivariate_missing_check(
-                df=df,
-                indicator_col=indicator,
-                numeric_cols=numeric_cols,
-                categorical_cols=categorical_cols,
-                target_label= title
-            )
-
-            show_school_missing_counts(df, indicator, "Schulabschluss")
-
-            run_logit_clean(
-                df=df,
-                indicator_col=indicator,
-                numeric_cols=numeric_cols,
-                categorical_cols=categorical_cols
-            )
-
-        run_missing_analysis("Einkommen","t510010", 7)
-        run_missing_analysis("Körpergewicht","t520000", 7)
-
-        # d = df_basics["tx29000"]
-
-        # st.write(f"jüngster Teilnehmer in SC6: {min(d)}")
-
-        #df_competencies_ = df_target["t29004"]
-        #st.write(df_competencies_.head())
-
-
-
+    def run_my_analyses(self, data: dict[str, pd.DataFrame]) -> None:
+        """Startet die Auswertung fuer Einkommen und Koerpergewicht."""
+        if "suf_target" not in data:
+            st.warning("suf_target fehlt.")
+            return
+        self._render_lexicon_and_wave_missings(data)
+        for target_var in ("t510010", "t520000"):
+            self.run_target_analysis(data, target_var)
 
     def render(self) -> None:
+        """Rendert die Streamlit-Seite."""
         st.title("Datenanalysen")
         data = self.load_all_datasets()
-
         if data:
             self.run_my_analyses(data)
